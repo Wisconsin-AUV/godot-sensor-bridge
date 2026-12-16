@@ -214,6 +214,8 @@ func _add_stream(stream_id: int, kind: Kind, viewport: Viewport, camera: Camera3
 	if camera == null:
 		push_error("[sensor_stream] stream %d: viewport has no Camera3D" % stream_id)
 		return
+	if camera.projection != Camera3D.PROJECTION_PERSPECTIVE:
+		push_warning("[sensor_stream] stream %d: only perspective cameras have pinhole intrinsics; the header's will be wrong" % stream_id)
 	remove_stream(stream_id)
 	var effect: CompositorEffect = null
 	if kind == Kind.DEPTH:
@@ -416,6 +418,8 @@ func _sync_readback(job_id: int, requests: Array) -> void:
 		if r.kind != Kind.COLOR:
 			continue
 		var img: Image = r.viewport.get_texture().get_image()
+		if img == null or img.is_empty():
+			continue  # headless: nothing is rendered
 		if img.get_format() != Image.FORMAT_RGB8:
 			img.convert(Image.FORMAT_RGB8)
 		_on_readback(img.get_data(), job_id, r.sid, r.header)
@@ -467,23 +471,14 @@ static func _viewport_size(vp: Viewport) -> Vector2i:
 
 
 ## Pinhole intrinsics of what `cam` renders into an image of `size`, in the OpenCV
-## convention where the centre of the top-left pixel is (0, 0).
+## convention where the centre of the top-left pixel is (0, 0). Assumes a perspective
+## camera without frustum offset, which _add_stream checks.
 static func _intrinsics(cam: Camera3D, size: Vector2i) -> PackedFloat32Array:
 	var w := float(size.x)
 	var h := float(size.y)
-	var cx := (w - 1.0) * 0.5
-	var cy := (h - 1.0) * 0.5
-	if cam.projection == Camera3D.PROJECTION_FRUSTUM:
-		# frustum_offset shifts the image centre, in near-plane units; size is the
-		# near-plane extent along the kept axis.
-		var span := h if cam.keep_aspect == Camera3D.KEEP_HEIGHT else w
-		var f_frustum := span * cam.near / cam.size
-		return PackedFloat32Array([f_frustum, f_frustum,
-			cx - cam.frustum_offset.x * f_frustum / cam.near,
-			cy + cam.frustum_offset.y * f_frustum / cam.near])
 	var t := tan(deg_to_rad(cam.fov) * 0.5)
 	var f := (h * 0.5) / t if cam.keep_aspect == Camera3D.KEEP_HEIGHT else (w * 0.5) / t
-	return PackedFloat32Array([f, f, cx, cy])
+	return PackedFloat32Array([f, f, (w - 1.0) * 0.5, (h - 1.0) * 0.5])
 
 
 static func _make_header(stream_id: int, seq: int, sim_time: float, size: Vector2i,
