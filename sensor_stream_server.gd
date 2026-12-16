@@ -12,11 +12,19 @@ extends Node
 ##     # every frame, after moving the cameras to the pose this frame shows:
 ##     server.capture(seq, sim_time)
 ##
-## How a frame gets out: capture() marks the current frame. Once the frame has been drawn
-## (RenderingServer.frame_post_draw), the RGB viewports are packed to RGB8 by a compute
-## shader and every stream is read back with RenderingDevice.buffer_get_data_async. The
-## bytes arrive a couple of frames later, already in wire format, and go to one sender
+## How a frame gets out: capture() marks the current frame. While that frame is being
+## drawn, right after the streamed cameras have rendered, the RGB viewports are packed to
+## RGB8 by a compute shader and every stream is read back with
+## RenderingDevice.buffer_get_data_async. The bytes arrive when the GPU fence for the
+## frame is next checked (one frame later), already in wire format, and go to one sender
 ## thread per client. The main thread never waits for the GPU or the network.
+##
+## "Right after the cameras rendered" is a 2x2 SubViewport with an empty world that the
+## server keeps as the newest viewport, so Godot renders it after the streamed ones; a
+## CompositorEffect on its camera issues the readbacks. Each streamed camera carries a
+## marker effect, so the server can tell whether a camera really rendered in this frame
+## before stamping its image. If the hook didn't run in time, the readbacks are issued
+## after the frame instead, which is always correct, just a frame slower.
 ##
 ## Needs the Forward+ or Mobile renderer. On Compatibility, RGB falls back to a
 ## synchronous (slow) readback and depth is unavailable.
@@ -27,6 +35,7 @@ signal client_disconnected(address: String)
 const ColorPacker := preload("res://addons/sensor_stream/color_packer.gd")
 const LinearDepthEffect := preload("res://addons/sensor_stream/linear_depth_effect.gd")
 const ClientSender := preload("res://addons/sensor_stream/client_sender.gd")
+const RenderHookEffect := preload("res://addons/sensor_stream/render_hook_effect.gd")
 
 const MAGIC := "WFRM"
 const VERSION := 0
@@ -53,6 +62,8 @@ enum Kind { COLOR, DEPTH }
 @export var auto_capture_hz: float = 30.0
 
 var _streams := {}   # stream_id -> {kind, viewport, camera, effect}
+var _markers := {}   # camera instance id -> marker RenderHookEffect
+var _flush_vp: SubViewport
 var _tcp := TCPServer.new()
 var _clients: Array = []
 var _clients_mutex := Mutex.new()
@@ -63,6 +74,7 @@ var _pending_capture := false
 var _pending_seq := 0
 var _pending_time := 0.0
 var _last_seq := -1
+var _pending_sync := []    # [job_id, requests] on the Compatibility renderer
 
 var _jobs := {}            # job id -> {seq, frame, expected, parts: {stream_id: [header, payload]}}
 var _jobs_mutex := Mutex.new()
@@ -71,7 +83,13 @@ var _auto_seq := 0
 var _auto_t0_usec := 0
 var _auto_next_usec := 0
 
+# Render thread only.
+var _rt_job_id := -1
+var _rt_requests := []
+var _rt_camera_job := {}   # camera instance id -> job id armed when it last rendered
+
 var _stat_captures := 0
+var _stat_late := 0
 var _stat_sets := 0
 var _stat_abandoned := 0
 var _stat_latency_frames_sum := 0
@@ -91,11 +109,16 @@ func _ready() -> void:
 		push_error("[sensor_stream] could not listen on %s:%d (error %d)" % [bind_address, port, err])
 	else:
 		print("[sensor_stream] frame stream v0 on tcp://%s:%d" % [bind_address, port])
+	RenderingServer.frame_pre_draw.connect(_on_frame_pre_draw)
 	RenderingServer.frame_post_draw.connect(_on_frame_post_draw)
 	_auto_t0_usec = Time.get_ticks_usec()
+	if _has_rd:
+		_build_flush_viewport()
 
 
 func _exit_tree() -> void:
+	if RenderingServer.frame_pre_draw.is_connected(_on_frame_pre_draw):
+		RenderingServer.frame_pre_draw.disconnect(_on_frame_pre_draw)
 	if RenderingServer.frame_post_draw.is_connected(_on_frame_post_draw):
 		RenderingServer.frame_post_draw.disconnect(_on_frame_post_draw)
 	_clients_mutex.lock()
@@ -133,10 +156,15 @@ func remove_stream(stream_id: int) -> void:
 	if s.is_empty():
 		return
 	_streams.erase(stream_id)
-	if s.effect != null and is_instance_valid(s.camera) and s.camera.compositor != null:
-		var effects: Array[CompositorEffect] = s.camera.compositor.compositor_effects
-		effects.erase(s.effect)
-		s.camera.compositor.compositor_effects = effects
+	if not is_instance_valid(s.camera):
+		return
+	_remove_effect(s.camera, s.effect)
+	var cam_id: int = s.camera.get_instance_id()
+	for other: Dictionary in _streams.values():
+		if other.camera == s.camera:
+			return
+	_remove_effect(s.camera, _markers.get(cam_id))
+	_markers.erase(cam_id)
 
 
 ## Marks the frame being rendered now for streaming, stamped with `seq` and `sim_time`.
@@ -170,6 +198,7 @@ func get_stats() -> Dictionary:
 	_clients_mutex.unlock()
 	return {
 		captures = _stat_captures,
+		captures_issued_late = _stat_late,
 		sets_completed = _stat_sets,
 		sets_abandoned = _stat_abandoned,
 		mean_readback_latency_frames = float(_stat_latency_frames_sum) / maxi(_stat_sets, 1),
@@ -189,13 +218,48 @@ func _add_stream(stream_id: int, kind: Kind, viewport: Viewport, camera: Camera3
 	var effect: CompositorEffect = null
 	if kind == Kind.DEPTH:
 		effect = LinearDepthEffect.new()
-		if camera.compositor == null:
-			camera.compositor = Compositor.new()
-		var effects: Array[CompositorEffect] = camera.compositor.compositor_effects
-		effects.append(effect)
-		camera.compositor.compositor_effects = effects
-	_streams[stream_id] = {kind = kind, viewport = viewport, camera = camera, effect = effect,
-		last_written = -1}
+		_append_effect(camera, effect)
+	var cam_id := camera.get_instance_id()
+	if _has_rd and not _markers.has(cam_id):
+		var marker := RenderHookEffect.new(_on_camera_rendered.bind(cam_id))
+		_markers[cam_id] = marker
+		_append_effect(camera, marker)
+	_streams[stream_id] = {kind = kind, viewport = viewport, camera = camera, effect = effect}
+	if _flush_vp != null:
+		# Re-adding makes it the newest viewport again, so it renders after this one.
+		remove_child(_flush_vp)
+		add_child(_flush_vp, false, Node.INTERNAL_MODE_BACK)
+
+
+static func _append_effect(camera: Camera3D, effect: CompositorEffect) -> void:
+	if camera.compositor == null:
+		camera.compositor = Compositor.new()
+	var effects: Array[CompositorEffect] = camera.compositor.compositor_effects
+	effects.append(effect)
+	camera.compositor.compositor_effects = effects
+
+
+static func _remove_effect(camera: Camera3D, effect: CompositorEffect) -> void:
+	if effect == null or camera.compositor == null:
+		return
+	var effects: Array[CompositorEffect] = camera.compositor.compositor_effects
+	effects.erase(effect)
+	camera.compositor.compositor_effects = effects
+
+
+func _build_flush_viewport() -> void:
+	_flush_vp = SubViewport.new()
+	_flush_vp.name = "ReadbackHook"
+	_flush_vp.size = Vector2i(2, 2)
+	_flush_vp.own_world_3d = true
+	_flush_vp.render_target_update_mode = SubViewport.UPDATE_ALWAYS
+	var cam := Camera3D.new()
+	cam.current = true
+	cam.compositor = Compositor.new()
+	var effects: Array[CompositorEffect] = [RenderHookEffect.new(_on_flush_render)]
+	cam.compositor.compositor_effects = effects
+	_flush_vp.add_child(cam)
+	add_child(_flush_vp, false, Node.INTERNAL_MODE_BACK)
 
 
 func _process(_delta: float) -> void:
@@ -234,7 +298,7 @@ func _accept_clients() -> void:
 		client_disconnected.emit(c.address)
 
 
-func _on_frame_post_draw() -> void:
+func _on_frame_pre_draw() -> void:
 	if not _pending_capture:
 		return
 	_pending_capture = false
@@ -260,7 +324,8 @@ func _on_frame_post_draw() -> void:
 		var fmt := FORMAT_RGB8 if s.kind == Kind.COLOR else FORMAT_DEPTH_F32
 		var header := _make_header(sid, _pending_seq, _pending_time, size, fmt, _intrinsics(s.camera, size))
 		requests.append({sid = sid, kind = s.kind, header = header, size = size,
-			texture = vp.get_texture().get_rid(), viewport = vp, effect = s.effect})
+			texture = vp.get_texture().get_rid(), viewport = vp, effect = s.effect,
+			camera_id = s.camera.get_instance_id()})
 	if requests.is_empty():
 		return
 
@@ -274,10 +339,51 @@ func _on_frame_post_draw() -> void:
 	_jobs_mutex.unlock()
 
 	if _has_rd:
-		RenderingServer.call_on_render_thread(_issue_readbacks.bind(job_id, requests))
+		RenderingServer.call_on_render_thread(_arm.bind(job_id, requests))
 	else:
-		_sync_readback(job_id, requests)
+		_pending_sync = [job_id, requests]
 	_note_main_usec(Time.get_ticks_usec() - t0)
+
+
+func _on_frame_post_draw() -> void:
+	if _has_rd:
+		RenderingServer.call_on_render_thread(_issue_if_still_armed)
+	elif not _pending_sync.is_empty():
+		_sync_readback(_pending_sync[0], _pending_sync[1])
+		_pending_sync = []
+
+
+## Render thread, before the frame is drawn.
+func _arm(job_id: int, requests: Array) -> void:
+	_rt_job_id = job_id
+	_rt_requests = requests
+
+
+## Render thread, from the marker effect on each streamed camera.
+func _on_camera_rendered(_render_data: RenderData, camera_id: int) -> void:
+	_rt_camera_job[camera_id] = _rt_job_id
+
+
+## Render thread, from the hook viewport that renders after the streamed ones.
+func _on_flush_render(_render_data: RenderData) -> void:
+	if _rt_job_id < 0:
+		return
+	for r: Dictionary in _rt_requests:
+		if _rt_camera_job.get(r.camera_id, -1) != _rt_job_id:
+			return  # a streamed camera hasn't rendered yet: let the post-draw path handle it
+	_issue_readbacks(_rt_job_id, _rt_requests)
+	_rt_job_id = -1
+	_rt_requests = []
+
+
+## Render thread, after the frame was drawn.
+func _issue_if_still_armed() -> void:
+	if _rt_job_id < 0:
+		return
+	_stat_late += 1
+	_issue_readbacks(_rt_job_id, _rt_requests)
+	_rt_job_id = -1
+	_rt_requests = []
 
 
 ## Render thread.
@@ -285,17 +391,16 @@ func _issue_readbacks(job_id: int, requests: Array) -> void:
 	var rd := RenderingServer.get_rendering_device()
 	for r: Dictionary in requests:
 		var ok := false
-		if r.kind == Kind.COLOR:
+		if _rt_camera_job.get(r.camera_id, -1) != job_id:
+			# The camera didn't render this frame (viewport not updating, or hidden): its
+			# image belongs to an older frame and must not be stamped with this seq.
+			pass
+		elif r.kind == Kind.COLOR:
 			ok = _packer.pack_and_read(r.sid, r.texture, r.size,
 				_on_readback.bind(job_id, r.sid, r.header))
 		else:
 			var effect = r.effect
-			var s: Dictionary = _streams.get(r.sid, {})
-			# A depth buffer that wasn't rewritten since the last capture belongs to an
-			# older frame (the viewport didn't render), so don't stamp it with this seq.
-			if effect.buffer.is_valid() and effect.size == r.size and not s.is_empty() \
-					and effect.frames_written != s.last_written:
-				s.last_written = effect.frames_written
+			if effect.buffer.is_valid() and effect.size == r.size:
 				ok = rd.buffer_get_data_async(effect.buffer,
 					_on_readback.bind(job_id, r.sid, r.header), 0, r.size.x * r.size.y * 4) == OK
 		if not ok:
