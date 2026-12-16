@@ -64,6 +64,7 @@ The main thread spends about 0.08 ms per captured frame.
 | `idle_without_clients` | true | skip all GPU work while nobody is connected |
 | `skip_repeated_seq` | true | ignore `capture` calls that repeat the last seq |
 | `auto_capture` / `auto_capture_hz` | false / 30 | capture on a timer with internal stamps |
+| `draw_while_hidden` | true | keep rendering while the window is minimized or (macOS) fully covered, as long as a client is connected |
 
 Signals: `client_connected(address)`, `client_disconnected(address)`.
 `get_stats()` returns counters (captures, sets, readback latency, per-client drops).
