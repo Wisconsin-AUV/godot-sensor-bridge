@@ -60,6 +60,10 @@ enum Kind { COLOR, DEPTH }
 @export var auto_capture: bool = false
 ## Rate limit for auto_capture. 0 = every rendered frame.
 @export var auto_capture_hz: float = 30.0
+## Godot stops drawing while its window is minimized, or on macOS completely covered by
+## other windows, which freezes the streamed viewports too. With this on, the server draws
+## those frames itself (without presenting) while a client is connected.
+@export var draw_while_hidden: bool = true
 
 var _streams := {}   # stream_id -> {kind, viewport, camera, effect}
 var _markers := {}   # camera instance id -> marker RenderHookEffect
@@ -82,6 +86,8 @@ var _next_job := 0
 var _auto_seq := 0
 var _auto_t0_usec := 0
 var _auto_next_usec := 0
+var _hidden_draw_queued := false
+var _hidden_step := 0.0
 
 # Render thread only.
 var _rt_job_id := -1
@@ -103,7 +109,7 @@ func _ready() -> void:
 		_packer = ColorPacker.new()
 		RenderingServer.call_on_render_thread(_packer.setup)
 	else:
-		push_warning("[sensor_stream] no RenderingDevice (Compatibility renderer): RGB uses slow synchronous readback, depth is disabled")
+		push_warning("[sensor_stream] no RenderingDevice (Compatibility renderer, or headless): RGB uses slow synchronous readback, depth is disabled")
 	var err := _tcp.listen(port, bind_address)
 	if err != OK:
 		push_error("[sensor_stream] could not listen on %s:%d (error %d)" % [bind_address, port, err])
@@ -264,8 +270,14 @@ func _build_flush_viewport() -> void:
 	add_child(_flush_vp, false, Node.INTERNAL_MODE_BACK)
 
 
-func _process(_delta: float) -> void:
+func _process(delta: float) -> void:
 	_accept_clients()
+	if draw_while_hidden and not _hidden_draw_queued and not DisplayServer.window_can_draw() \
+			and DisplayServer.get_name() != "headless" and get_client_count() > 0:
+		# Deferred so it runs after every node's _process, like the engine's own draw.
+		_hidden_draw_queued = true
+		_hidden_step = delta
+		_draw_hidden.call_deferred()
 	if auto_capture:
 		var now := Time.get_ticks_usec()
 		if auto_capture_hz <= 0.0 or now >= _auto_next_usec:
@@ -275,6 +287,12 @@ func _process(_delta: float) -> void:
 				var period := int(1e6 / auto_capture_hz)
 				# Catch up by whole periods so the rate stays exact without bursting.
 				_auto_next_usec = maxi(_auto_next_usec + period, now - period)
+
+
+func _draw_hidden() -> void:
+	_hidden_draw_queued = false
+	if not DisplayServer.window_can_draw():
+		RenderingServer.force_draw(false, _hidden_step)
 
 
 func _accept_clients() -> void:
