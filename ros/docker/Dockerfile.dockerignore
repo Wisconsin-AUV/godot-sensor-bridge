@@ -2,6 +2,8 @@
 # Godot project, which can get large).
 *
 !python/pyproject.toml
+!python/setup.cfg
+!python/setup.py
 !python/README.md
 !python/src
 !ros/godot_bridge_ros

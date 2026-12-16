@@ -14,13 +14,10 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/*
 
 # The client is installed from the repo's python/ dir, the single source of truth.
-# --no-deps keeps pip from pulling a second numpy.
-# DEB_PYTHON_INSTALL_LAYOUT: Ubuntu 22.04's patched pip/setuptools otherwise build a
-#   pyproject-only package as "UNKNOWN-0.0.0" with no modules in it, and report success.
-# PIP_BREAK_SYSTEM_PACKAGES: Ubuntu 24.04's pip refuses system installs without it;
-#   older pip ignores it.
+# --no-deps keeps pip from pulling a second numpy. PIP_BREAK_SYSTEM_PACKAGES: Ubuntu
+# 24.04's pip refuses system installs without it; older pip ignores it.
 COPY python /opt/godot-sensor-bridge/python
-RUN DEB_PYTHON_INSTALL_LAYOUT=deb_system PIP_BREAK_SYSTEM_PACKAGES=1 \
+RUN PIP_BREAK_SYSTEM_PACKAGES=1 \
         pip3 install --no-deps --no-cache-dir /opt/godot-sensor-bridge/python \
     && python3 -c "import godot_bridge_client"
 

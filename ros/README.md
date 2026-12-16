@@ -58,10 +58,9 @@ host won't see the topics. Run consumers in the same container (`exec`) or along
 ## Build natively
 
 ```sh
-# 1. The client, into the Python that ROS uses. Ubuntu 22.04's pip needs the env var:
-#    without it, pip installs an empty "UNKNOWN-0.0.0" package and still reports success.
-DEB_PYTHON_INSTALL_LAYOUT=deb_system pip3 install --user --no-deps ./python
-#    (24.04 / Jazzy: pip3 install --user --break-system-packages --no-deps ./python)
+# 1. The client, into the Python that ROS uses (--no-deps keeps the apt numpy;
+#    on 24.04 / Jazzy add --break-system-packages)
+pip3 install --user --no-deps ./python
 
 # 2. The package, in a colcon workspace
 mkdir -p ~/ros2_ws/src && ln -s "$PWD/ros/godot_bridge_ros" ~/ros2_ws/src/
