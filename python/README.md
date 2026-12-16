@@ -25,6 +25,35 @@ replaced by newer ones (`client.sets_dropped` counts them). Ask only for the str
 need, e.g. `BridgeClient(streams=(StreamId.LEFT_RGB, StreamId.LEFT_DEPTH))`, and a set is
 complete as soon as those arrive.
 
+### As a frame source
+
+A source with the `read() -> (bgr, depth) | None` and `k = (fx, fy, cx, cy)` interface
+(the shape of a ZED or recorded-EXR source in a perception node):
+
+```python
+from godot_bridge_client import BridgeClient, StreamId
+
+
+class SimSource:
+    def __init__(self, addr: str = "127.0.0.1:9200", timeout: float = 1.0):
+        host, port = addr.rsplit(":", 1)
+        self.client = BridgeClient(host, int(port), streams=(StreamId.LEFT_RGB, StreamId.LEFT_DEPTH)).start()
+        self.timeout = timeout
+        self.k = None
+        self.stamp = None                  # (seq, sim_time) of the last frame read
+
+    def read(self):
+        fs = self.client.get(timeout=self.timeout)
+        if fs is None:
+            return None
+        self.k = fs.k
+        self.stamp = (fs.seq, fs.sim_time)
+        return fs.left_bgr(), fs.depth
+
+    def close(self):
+        self.client.close()
+```
+
 `FrameReader` reads raw messages from a socket you manage yourself, and
 `python -m godot_bridge_client.fake_server` serves synthetic frames for testing clients
 without Godot.
