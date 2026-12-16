@@ -115,7 +115,9 @@ class FakeServer:
         x = np.arange(w, dtype=np.uint16)
         y = np.arange(h, dtype=np.uint16)[:, None]
         left = np.empty((h, w, 3), np.uint8)
-        left[..., 0] = (x + seq * 4) & 0xFF
+        # Reduce the offset first: under numpy 2 a Python int that doesn't fit the
+        # array's uint16 raises instead of wrapping.
+        left[..., 0] = (x + ((seq * 4) & 0xFF)) & 0xFF
         left[..., 1] = (y * 255 // max(h - 1, 1)).astype(np.uint8)
         left[..., 2] = ((x[None, :] // 32 + y // 32) % 2) * 255
         left[0, :4, 0] = np.frombuffer(np.uint32(seq).tobytes(), np.uint8)

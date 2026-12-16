@@ -1,0 +1,10 @@
+# The build context is the repo root; send only what the image needs (and none of the
+# Godot project, which can get large).
+*
+!python/pyproject.toml
+!python/README.md
+!python/src
+!ros/godot_bridge_ros
+**/__pycache__
+**/*.egg-info
+**/.venv

@@ -82,6 +82,15 @@ def test_assembler_ignores_unrequested_streams():
     assert a.add(_frame(0, 1)) is not None
 
 
+def test_fake_server_runs_past_small_seq():
+    srv = FakeServer(port=0, width=8, height=4)
+    try:
+        for seq in (16384, 0xFFFFFFFF):  # seq * 4 no longer fits a uint16 / a u32
+            assert len(srv.make_set(seq, 0.0)) == 6
+    finally:
+        srv.close()
+
+
 def test_client_against_fake_server():
     with FakeServer(port=0, width=64, height=48, rate_hz=60.0) as srv:
         with BridgeClient("127.0.0.1", srv.port) as client:

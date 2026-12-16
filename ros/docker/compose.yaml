@@ -1,0 +1,39 @@
+# Runs bridge_node against a frame stream server on the host (Godot, or the fake server:
+#   python -m godot_bridge_client.fake_server --host 0.0.0.0).
+#
+#   docker compose -f ros/docker/compose.yaml up --build
+#   docker compose -f ros/docker/compose.yaml exec bridge /ros_entrypoint.sh ros2 topic list
+name: godot-bridge
+services:
+  bridge:
+    build:
+      context: ../..
+      dockerfile: ros/docker/Dockerfile
+      args:
+        ROS_DISTRO: ${ROS_DISTRO:-humble}
+    image: godot-bridge-ros:${ROS_DISTRO:-humble}
+    environment:
+      ROS_DOMAIN_ID: ${ROS_DOMAIN_ID:-0}
+      RMW_IMPLEMENTATION: ${RMW_IMPLEMENTATION:-rmw_fastrtps_cpp}
+    # Docker Desktop provides host.docker.internal; on Linux this maps it to the host.
+    extra_hosts:
+      - host.docker.internal:host-gateway
+    # Fast DDS moves same-host samples through /dev/shm, and the node's profile maps a
+    # 32 MB segment there; Docker's 64 MB default leaves little room for subscribers.
+    shm_size: 512m
+    command:
+      - ros2
+      - launch
+      - godot_bridge_ros
+      - bridge.launch.py
+      - host:=${BRIDGE_HOST:-host.docker.internal}
+      - port:=${BRIDGE_PORT:-9200}
+
+# Compose's project network defaults to MTU 1500, unlike Docker Desktop's default bridge
+# (65535). Docker Desktop forwards host<->container TCP in user space at a roughly fixed
+# cost per packet, so at 1500 a container only receives ~170 MB/s from the host: 720p
+# needs ~275 MB/s and arrives at ~17 Hz instead of 30. At 65535 it is ~1 GB/s.
+networks:
+  default:
+    driver_opts:
+      com.docker.network.driver.mtu: ${BRIDGE_NET_MTU:-65535}
