@@ -24,8 +24,7 @@ try:
 except ImportError:  # pragma: no cover - environment problem, not a code path
     sys.exit(
         "godot_bridge_ros: cannot import godot_bridge_client. Install it from the repo's "
-        "python/ dir into the Python that runs ROS (see ros/README.md for the Ubuntu 22.04 "
-        "pip workaround)"
+        "python/ dir into the Python that runs ROS: pip3 install --user --no-deps ./python"
     )
 
 from .conversions import DIRECT_BUFFER, ImageConverter, camera_info, stamp_from_sim_time

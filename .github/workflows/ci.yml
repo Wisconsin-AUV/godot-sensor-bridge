@@ -17,7 +17,7 @@ jobs:
       - run: pytest -q python/tests
 
   # Consumers vendor the addon as a submodule of the `addon` branch, which holds only
-  # addons/sensor_stream/ at its root (see README, "Using the addon in your project").
+  # addons/sensor_stream/ at its root (see addons/sensor_stream/README.md).
   addon-branch:
     if: github.event_name == 'push'
     needs: python
