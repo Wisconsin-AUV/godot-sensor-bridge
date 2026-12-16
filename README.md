@@ -52,7 +52,7 @@ preloading works on a fresh clone too.
    replace the waiting one, so slow clients skip frames instead of building a backlog,
    and a client that accepts nothing for 5 s is dropped.
 
-The main thread spends about 0.05–0.1 ms per captured frame.
+The main thread spends about 0.08 ms per captured frame.
 
 ## Properties
 
@@ -78,8 +78,8 @@ images with no distortion.
 ## Latency and vsync
 
 The renderer's swap chain adds latency when vsync is on: measured pose-to-client latency
-for 1280x720 stereo + depth on an M1 Max is about 12 ms with vsync off and a 60 fps cap,
-27 ms with vsync on a 120 Hz display, and about 50 ms with vsync at 60 fps. A simulator's
+for 1280x720 stereo + depth on an M1 Max is about 13 ms with vsync off and a 60 fps cap,
+29 ms with vsync on a 120 Hz display, and 46 ms (p95 56 ms) with vsync at 60 fps. A simulator's
 sensor renderer has no reason to wait for the display, so turn vsync off and cap the
 frame rate instead:
 
