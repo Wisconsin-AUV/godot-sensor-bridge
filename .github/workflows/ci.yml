@@ -1,0 +1,32 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  python:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.10"
+      - run: pip install -e 'python/[test]'
+      - run: pytest -q python/tests
+
+  # Consumers vendor the addon as a submodule of the `addon` branch, which holds only
+  # addons/sensor_stream/ at its root (see README, "Using the addon in your project").
+  addon-branch:
+    if: github.event_name == 'push'
+    needs: python
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - run: tools/publish_addon_branch.sh
+      - run: git push origin addon --force
