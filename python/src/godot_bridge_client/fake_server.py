@@ -42,9 +42,10 @@ class _ClientSender:
         with self._cond:
             self._cond.notify()
         try:
-            self.sock.close()
+            self.sock.shutdown(socket.SHUT_RDWR)  # wakes a sendall() blocked on a full buffer
         except OSError:
             pass
+        self.sock.close()
 
     def _run(self) -> None:
         try:
@@ -94,6 +95,13 @@ class FakeServer:
 
     def close(self) -> None:
         self._stop.set()
+        # On Linux close() alone doesn't wake the thread blocked in accept(), and that
+        # thread keeps the socket listening; shutdown() does wake it. macOS refuses
+        # shutdown() on a listener but its close() already wakes accept().
+        try:
+            self._listener.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass
         self._listener.close()
         with self._lock:
             for c in self._clients:
