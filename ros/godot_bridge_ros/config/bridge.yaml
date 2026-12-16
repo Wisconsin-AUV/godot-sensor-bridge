@@ -1,0 +1,37 @@
+# Default parameters for bridge_node. Every value here is also the built-in default.
+godot_bridge:
+  ros__parameters:
+    host: 127.0.0.1          # frame stream server (the Godot addon)
+    port: 9200
+    rgb_encoding: rgb8       # rgb8 (no conversion), bgr8, or bgra8 (what zed_wrapper publishes)
+    baseline: 0.05           # stereo baseline in metres, for the right camera's P[0,3]
+    reliable: false          # false = best effort (sensor data QoS); true for subscribers that insist on reliable
+    qos_depth: 2
+    publish_clock: false     # publish /clock from the frames' sim_time, for use_sim_time consumers
+    stats_interval: 0.0      # seconds between rate logs; 0 = off
+
+    # Stream ids follow the frame stream convention: 0 left RGB, 1 right RGB, 2 depth
+    # registered to the left image. baseline_offset marks the camera whose P gets
+    # Tx = -fx * baseline.
+    streams:
+      left:
+        enabled: true
+        id: 0
+        image_topic: /zed/zed_node/left/image_rect_color
+        info_topic: /zed/zed_node/left/camera_info
+        frame_id: zed_left_camera_optical_frame
+        baseline_offset: false
+      right:
+        enabled: true
+        id: 1
+        image_topic: /zed/zed_node/right/image_rect_color
+        info_topic: /zed/zed_node/right/camera_info
+        frame_id: zed_right_camera_optical_frame
+        baseline_offset: true
+      depth:
+        enabled: true
+        id: 2
+        image_topic: /zed/zed_node/depth/depth_registered
+        info_topic: /zed/zed_node/depth/camera_info
+        frame_id: zed_left_camera_optical_frame
+        baseline_offset: false

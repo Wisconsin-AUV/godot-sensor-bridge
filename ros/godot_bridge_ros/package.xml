@@ -1,0 +1,25 @@
+<?xml version="1.0"?>
+<?xml-model href="http://download.ros.org/schema/package_format3.xsd" schematypens="http://www.w3.org/2001/XMLSchema"?>
+<package format="3">
+  <name>godot_bridge_ros</name>
+  <version>0.1.0</version>
+  <description>Republishes the Godot sensor bridge frame stream as sensor_msgs/Image and CameraInfo.</description>
+  <maintainer email="noreply@example.com">godot-sensor-bridge</maintainer>
+  <license>MIT</license>
+
+  <!-- Also needs the godot_bridge_client Python package from this repo's python/ dir,
+       installed with pip into the same Python environment (see ros/README.md). -->
+  <exec_depend>rclpy</exec_depend>
+  <exec_depend>sensor_msgs</exec_depend>
+  <exec_depend>rosgraph_msgs</exec_depend>
+  <exec_depend>python3-numpy</exec_depend>
+  <exec_depend>ament_index_python</exec_depend>
+  <exec_depend>launch</exec_depend>
+  <exec_depend>launch_ros</exec_depend>
+
+  <test_depend>python3-pytest</test_depend>
+
+  <export>
+    <build_type>ament_python</build_type>
+  </export>
+</package>
