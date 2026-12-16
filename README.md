@@ -89,19 +89,28 @@ depth at 1280x720, 30 Hz, one Python client. Reproduce with `tools/bench.py`.
 
 | | Result | Target |
 |---|---|---|
-| Stream rate (Python client) | 30.0 sets/s, 0 dropped, 276 MB/s | 30 Hz |
-| Frame time, streaming off → on (vsync off, uncapped) | 3.07 → 3.03 ms mean, p99 3.33 → 3.70 ms | < +5 ms |
-| Main-thread cost per captured frame | 0.05–0.11 ms | |
+| Stream rate, Python client | 30.0 sets/s, 0 dropped, 276 MB/s | 30 Hz |
+| Stream rate, `ros2 topic hz` in Docker (compose) on left / right / depth | 30.0 / 30.0 / 30.0 Hz | 30 Hz |
+| Frame time, streaming off → on (vsync off, uncapped) | 3.14 → 3.32 ms mean (+0.18), p99 7.39 → 7.37 ms | < +5 ms |
+| same at 640x360 | +0.09 ms mean | |
+| Main-thread cost per captured frame | 0.08 ms | |
 | GPU readback latency | 1 frame | |
-| Pose sent → set complete in Python, vsync off, 60 fps cap | 11.5 ms mean, p95 14.5 ms | < 50 ms |
-| same, vsync on, 120 Hz display | 27.3 ms mean, p95 31.7 ms | < 50 ms |
-| same, vsync on, 60 fps | ≈ 50 ms mean | < 50 ms |
+| Pose sent → set complete in Python, vsync off, 60 fps cap | 13.4 ms mean, p95 22.1 ms (640x360: 10.5 / 17.4) | < 50 ms |
+| same, vsync on, 120 Hz display | 28.8 ms mean, p95 35.4 ms | < 50 ms |
+| same, vsync on, 60 fps | 46.2 ms mean, p95 55.8 ms | < 50 ms |
+| ROS node CPU in Docker, 720p, 3 topics | 14–20 % of one core | |
 | Depth error (calibration wall at 3 m, box face at 1.3 m) | < 0.001 mm | |
 | Marker reprojection error with streamed intrinsics | < 0.5 px | |
 
 Vsync is the one thing that matters for latency: the swap chain queues frames, and every
 queued frame is a frame of delay. Turn it off for sensor renderers and cap the frame rate
 with `Engine.max_fps`.
+
+On macOS the ROS node runs in Docker and reaches Godot at `host.docker.internal:9200`.
+Docker Desktop forwards host→container TCP at a roughly fixed cost per packet, so the
+network MTU decides the throughput: about 170 MB/s at MTU 1500 (720p arrives at ~17 Hz),
+about 1 GB/s at 65535. `ros/docker/compose.yaml` sets 65535; plain `docker run` on the
+default bridge already has it. See [`ros/README.md`](ros/README.md).
 
 The GDScript path keeps up with these targets with room to spare, so there is no
 GDExtension fast path yet. A shared-memory transport for Linux could go behind the same
