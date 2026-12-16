@@ -16,6 +16,7 @@ extends Node3D
 ##   --scene=calib         flat wall with markers at known positions, camera fixed (for tests)
 ##   --msaa=2              3D MSAA on the eye viewports (0, 2, 4, 8)
 ##   --no-vsync            render as fast as possible
+##   --fps=60              cap the frame rate (e.g. to emulate a 60 Hz display)
 ##   --bench=SEC           measure frame time with streaming off then on, SEC each, then quit
 ##   --quit-after-sec=N    quit after N seconds
 
@@ -28,6 +29,14 @@ const BASELINE := 0.05
 const CALIB_DISTANCE := 3.0
 const CALIB_MARKERS := [Vector2(1.2, 0.8), Vector2(-1.4, -0.6)]
 const CALIB_MARKER_SIZE := 0.3
+## Calibration scene: the low 16 bits of the seq each frame is captured with are drawn as
+## a row of black/white squares, so a client can check that the image it got was really
+## rendered from the seq in its header.
+const SEQ_BITS := 16
+const SEQ_ROW_Y := -1.2
+const SEQ_SPACING := 0.2
+
+var _seq_materials: Array[StandardMaterial3D] = []
 
 var server: SensorStreamServerScript
 var rig: Node3D
@@ -94,6 +103,8 @@ func _parse_args() -> void:
 		elif arg == "--no-vsync":
 			DisplayServer.window_set_vsync_mode(DisplayServer.VSYNC_DISABLED)
 			Engine.max_fps = 0
+		elif arg.begins_with("--fps="):
+			Engine.max_fps = int(val)
 		elif arg.begins_with("--bench="):
 			_bench_sec = float(val)
 		elif arg.begins_with("--quit-after-sec="):
@@ -117,6 +128,8 @@ func _process(delta: float) -> void:
 			if _scene != "calib":
 				_place_rig_on_orbit(_sim_time)
 	_sync_eyes()
+	for i in _seq_materials.size():
+		_seq_materials[i].albedo_color = Color.WHITE if (_seq >> i) & 1 else Color.BLACK
 	server.capture(_seq, _sim_time)
 	if _bench_sec > 0.0:
 		_bench_step(delta)
@@ -219,6 +232,14 @@ func _build_calib_wall() -> void:
 		var quad := QuadMesh.new()
 		quad.size = Vector2.ONE * CALIB_MARKER_SIZE
 		_add_mesh(quad, black, Vector3(m.x, m.y, -CALIB_DISTANCE + 0.001))
+	for i in SEQ_BITS:
+		var mat := StandardMaterial3D.new()
+		mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		_seq_materials.append(mat)
+		var quad := QuadMesh.new()
+		quad.size = Vector2.ONE * SEQ_SPACING * 0.75
+		_add_mesh(quad, mat, Vector3((i - (SEQ_BITS - 1) * 0.5) * SEQ_SPACING, SEQ_ROW_Y,
+			-CALIB_DISTANCE + 0.001))
 	# A red square nearer the camera, top left, to check image orientation and depth edges.
 	var red := StandardMaterial3D.new()
 	red.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED

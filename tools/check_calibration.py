@@ -5,7 +5,10 @@ positions, a box in front of it) and checks, through the real TCP stream:
 - depth on the wall and on the box face equals the true optical-z distance;
 - the markers appear where the streamed intrinsics project them (rows not flipped);
 - the right eye sees them shifted by the stereo disparity fx * baseline / Z;
-- every stream of a set carries the same stamp.
+- every stream of a set carries the same stamp;
+- with the seq advancing every rendered frame, the seq drawn into each image (a row of
+  black/white squares) equals the seq in its header, i.e. no frame is stamped with the
+  pose of a neighbouring frame.
 
     python tools/check_calibration.py [--res 1280x720] [--msaa 2]
 """
@@ -27,6 +30,19 @@ MARKERS = [(1.2, 0.8), (-1.4, -0.6)]   # example.gd CALIB_MARKERS
 BOX_FACE_Z = 1.5 - 0.2                 # box centred 1.5 m away, 0.4 m deep
 BOX_CENTRE = (-0.6, 0.35)
 BASELINE = 0.05
+SEQ_BITS, SEQ_ROW_Y, SEQ_SPACING = 16, -1.2, 0.2   # example.gd
+
+
+def decode_seq(rgb: np.ndarray, k: tuple[float, float, float, float]) -> int:
+    fx, fy, cx, cy = k
+    v = int(round(-fy * SEQ_ROW_Y / DISTANCE + cy))
+    value = 0
+    for i in range(SEQ_BITS):
+        x = (i - (SEQ_BITS - 1) * 0.5) * SEQ_SPACING
+        u = int(round(fx * x / DISTANCE + cx))
+        if rgb[v, u].mean() > 127:
+            value |= 1 << i
+    return value
 
 
 def marker_centroid(gray: np.ndarray, u0: float, v0: float, win: int = 60) -> tuple[float, float]:
@@ -48,7 +64,9 @@ def main() -> int:
     ap.add_argument("--msaa", default="0")
     args = ap.parse_args()
 
-    proc = launch(f"--res={args.res}", f"--port={args.port}", "--scene=calib", f"--msaa={args.msaa}", "--quit-after-sec=20")
+    # A pose rate far above the frame rate gives every rendered frame its own seq.
+    proc = launch(f"--res={args.res}", f"--port={args.port}", "--scene=calib", f"--msaa={args.msaa}",
+                  "--rate=1000", "--quit-after-sec=25")
     failures = []
 
     def check(name: str, ok: bool, detail: str) -> None:
@@ -68,6 +86,17 @@ def main() -> int:
             if fs is None:
                 print("FAIL  no frames received")
                 return 1
+            mismatches, checked = [], 0
+            t_end = time.monotonic() + 3.0
+            while time.monotonic() < t_end:
+                s = client.get(timeout=1.0)
+                if s is None:
+                    continue
+                checked += 1
+                for sid in (0, 1):
+                    drawn = decode_seq(s[sid].data, s[sid].intrinsics.as_tuple())
+                    if drawn != s.seq & 0xFFFF:
+                        mismatches.append((sid, s.seq, drawn))
     finally:
         proc.terminate()
         proc.wait(timeout=10)
@@ -77,11 +106,13 @@ def main() -> int:
     h, w = depth.shape
     print(f"set seq={fs.seq} {w}x{h} k=({fx:.3f}, {fy:.3f}, {cx:.2f}, {cy:.2f})")
 
+    check("image content matches its seq", checked > 30 and not mismatches,
+          f"{checked} sets, mismatches (stream, header seq, drawn seq): {mismatches[:5]}")
     stamps = {(f.seq, f.sim_time) for f in fs.frames.values()}
     check("one stamp per set", len(stamps) == 1, str(stamps))
 
     # A wall pixel away from the markers and the box.
-    wall = depth[int(cy + 0.25 * h) : int(cy + 0.3 * h), int(cx + 0.05 * w) : int(cx + 0.1 * w)]
+    wall = depth[int(cy + 0.1 * h) : int(cy + 0.15 * h), int(cx + 0.05 * w) : int(cx + 0.1 * w)]
     err = np.abs(wall - DISTANCE).max()
     check("wall depth", err < 1e-3, f"max |depth - {DISTANCE}| = {err * 1000:.4f} mm")
 
