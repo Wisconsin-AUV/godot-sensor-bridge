@@ -33,27 +33,20 @@ You can set `BRIDGE_HOST`, `BRIDGE_PORT`, `ROS_DOMAIN_ID`, `RMW_IMPLEMENTATION` 
 
 ```sh
 docker build -f ros/docker/Dockerfile -t godot-bridge-ros:humble .
-docker run --rm --shm-size 512m godot-bridge-ros:humble \
+docker run --rm --network host --ipc host godot-bridge-ros:humble \
     ros2 launch godot_bridge_ros bridge.launch.py host:=host.docker.internal port:=9200
 ```
 
-Two settings matter for throughput:
-
-- **Network MTU (Docker Desktop).** Docker Desktop relays TCP between the host and the
-  container in user space, and the cost is roughly fixed per packet. Its default `bridge`
-  network has MTU 65535, which gives about 1.05 GB/s from host to container. Any network
-  you create, including the one compose makes for a project, defaults to MTU 1500, which
-  gives about 170 MB/s. 720p needs 276 MB/s, so on an MTU 1500 network 720p arrived at
-  16.6 Hz instead of 30. `compose.yaml` sets the project network's MTU to 65535 (override
-  with `BRIDGE_NET_MTU`). If you attach the container to your own network, create it with
-  `-o com.docker.network.driver.mtu=65535`.
-- **`/dev/shm` size.** Fast DDS sends to subscribers on the same machine (or in the same
-  container) through shared memory, and the node maps a 32 MB segment there. Docker's
-  default `/dev/shm` is only 64 MB, so give the container `--shm-size 512m`. Compose does
-  this already.
+Run it with host networking and host IPC, as above and in `compose.yaml`. Fast DDS sends
+images through shared memory only to participants that share both. A subscriber in a
+container on a bridge network gets them over UDP, and at 1280x720 that measured about
+1 Hz of 30, while `camera_info` still arrived at 30 Hz. So run other ROS containers with
+`--network host --ipc host` too, or exec into this one. On Docker Desktop, host networking
+means the Linux VM's network. `host.docker.internal` still reaches the Mac from there, at
+about 1.1 GB/s.
 
 DDS discovery doesn't cross Docker Desktop's VM boundary, so a subscriber on the macOS
-host won't see the topics. Run consumers in the same container (`exec`) or alongside it.
+host won't see the topics.
 
 ## Build natively
 
@@ -136,13 +129,12 @@ share of one core used by the `bridge_node` process, read from `/proc`.
 | 1280x720 @ 30, bgra8 | 30.0 Hz | 30.0 Hz | 30.0 Hz | 28% |
 | 1280x720 @ 60, rgb8 | 59.9 Hz | 59.9 Hz | 59.9 Hz | 41%, 0 sets skipped |
 | 640x360 @ 30, rgb8 | 30.0 Hz | 30.0 Hz | 30.0 Hz | 7% |
-| 1280x720 @ 30, compose network at MTU 1500 | 16.7 Hz | 16.6 Hz | 16.6 Hz | |
+| 1280x720 @ 30, bridge network at MTU 1500 | 16.7 Hz | 16.6 Hz | 16.6 Hz | |
 | 1280x720 @ 30, no Fast DDS profile | 16.0 Hz | 26.7 Hz | 22.0 Hz | |
 | 640x360 @ 30, no Fast DDS profile | 17.7 Hz | 27.2 Hz | 26.2 Hz | |
 
 Raw TCP from host to container through `host.docker.internal`, one stream of zeros:
-1.05 to 1.14 GB/s on the default bridge (MTU 65535), on a user network with MTU 65535,
-and with `--network host`. On the fixed compose network it measured 845 MB/s while the
-node was streaming 720p at the same time. It drops to 166 to 176 MB/s on any MTU 1500 network,
-whether the name resolves over IPv4 or IPv6 and with or without `host-gateway`. 720p at
-30 Hz needs 276 MB/s, so the defaults leave about 4x headroom.
+1.05 to 1.14 GB/s with `--network host` and on bridge networks with MTU 65535 (Docker's
+default `bridge`). It drops to 166 to 176 MB/s on any MTU 1500 network, which includes the
+networks compose creates, whether the name resolves over IPv4 or IPv6 and with or
+without `host-gateway`. 720p at 30 Hz needs 276 MB/s.
